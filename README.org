@@ -2874,6 +2874,46 @@ worktree directory still exists but branch deletion fails with
 
   (add-hook 'kill-emacs-hook #'agent-deck-watch-stop-all)
 
+  (defun agent-deck--sandbox-listening-p (container port)
+    "Return non-nil when CONTAINER has a TCP listener on PORT."
+    (with-temp-buffer
+      (when (zerop (call-process "docker" nil t nil "exec" container
+                                 "cat" "/proc/net/tcp" "/proc/net/tcp6"))
+        (goto-char (point-min))
+        ;; Each line is "N: LOCAL_ADDR:PORT REMOTE_ADDR:PORT STATE", in hex. 0A is LISTEN.
+        (re-search-forward (format ":%04X [0-9A-F]+:[0-9A-F]+ 0A " port) nil t))))
+
+  (defun agent-deck-sandbox-oauth-callback (url)
+    "Send the OAuth callback URL to the sandbox container that waits for it.
+A login inside a sandbox listens on the container's 127.0.0.1, so the
+host browser cannot reach it. Only http://localhost:PORT URLs are sent."
+    (interactive
+     (let ((kill (ignore-errors (string-trim (current-kill 0 t)))))
+       (list (read-string "Callback URL: "
+                          (and kill
+                               (string-match-p "\\`http://\\(localhost\\|127\\.0\\.0\\.1\\):[0-9]+/" kill)
+                               kill)))))
+    (require 'url-parse)
+    (let* ((url (string-trim url))
+           (u (url-generic-parse-url url)))
+      (unless (and (equal (url-type u) "http")
+                   (member (url-host u) '("localhost" "127.0.0.1"))
+                   (url-portspec u))
+        (user-error "agent-deck: not an http://localhost:PORT URL"))
+      (let* ((port (url-port u))
+             (hits (seq-filter (lambda (c) (agent-deck--sandbox-listening-p c port))
+                               (process-lines "docker" "ps" "--filter" "name=^agent-deck-"
+                                              "--format" "{{.Names}}")))
+             (container (cond ((null hits)
+                               (user-error "agent-deck: no sandbox listens on port %d" port))
+                              ((cdr hits) (completing-read "Container: " hits nil t))
+                              (t (car hits)))))
+        (with-temp-buffer
+          (if (zerop (call-process "docker" nil t nil "exec" container
+                                   "curl" "-sS" "-o" "/dev/null" "-w" "%{http_code}" url))
+              (message "agent-deck: %s answered HTTP %s" container (buffer-string))
+            (message "agent-deck: curl in %s failed: %s" container (string-trim (buffer-string))))))))
+
   (defun agent-deck-menu ()
     "Agent Deck - AI agent session manager."
     (interactive)
@@ -2895,7 +2935,8 @@ worktree directory still exists but branch deletion fails with
        ("B" "Build sandbox image" agent-deck-build-sandbox-image)]
       ["Actions"
        ("t" "Launch TUI (tmux)" agent-deck-tui)
-       ("w" "Open web UI" agent-deck-web)]
+       ("w" "Open web UI" agent-deck-web)
+       ("O" "OAuth callback to sandbox" agent-deck-sandbox-oauth-callback)]
       ["Config"
        ("c" (lambda () (format "CLI: %s" agent-deck--tool)) agent-deck-set-tool :transient t)])
     (call-interactively #'agent-deck-menu))
@@ -2912,7 +2953,7 @@ worktree directory still exists but branch deletion fails with
                  agent-deck-set-tool
                  agent-deck-worktree-cleanup agent-deck-worktree-prune agent-deck-watch-stop-all
                  agent-deck-restore-shell-panes agent-deck-restart
-                 agent-deck-build-sandbox-image))
+                 agent-deck-build-sandbox-image agent-deck-sandbox-oauth-callback))
     (put cmd 'completion-predicate #'ignore)))
 #+END_SRC
 
