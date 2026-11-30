@@ -2343,7 +2343,8 @@ which never writes through a link."
                        (with-temp-buffer
                          (insert-file-contents manifest)
                          (split-string (buffer-string) "\n" t)))))
-      (dolist (d (list dest state (expand-file-name "~/.local/state/claude-handoffs-sandbox")))
+      (dolist (d (list dest state (expand-file-name "~/.local/state/claude-handoffs-sandbox")
+                       (expand-file-name "~/.local/state/plan-review-sandbox")))
         (agent-deck--sandbox-ensure-dir d))
       ;; CODEX_HOME. Otherwise Docker creates it as root for the AGENTS.md mount.
       (agent-deck--sandbox-ensure-dir (expand-file-name "codex" dest))
@@ -2374,10 +2375,24 @@ which never writes through a link."
             (insert (mapconcat #'identity names "\n") "\n")))
         code)))
 
+  (defun agent-deck--start-plan-watcher ()
+    "Start plan-review-host.sh in the hidden tmux session _ad_plan.
+It opens the plan review popup for sandbox sessions. It runs inside the
+tmux server, so it outlives this Emacs and dies with the server."
+    (agent-deck--ensure-server)
+    (call-process-shell-command
+     (format "tmux -L agent-deck-tui has-session -t _ad_plan 2>/dev/null || tmux -L agent-deck-tui new-session -d -s _ad_plan -c %s %s"
+             (shell-quote-argument agent-deck--server-cwd)
+             (shell-quote-argument
+              (concat "bash " (shell-quote-argument
+                               (expand-file-name "~/.claude/hooks/plan-review-host.sh")))))))
+
   (defun agent-deck--sandbox-prepare (dir)
     "Check DIR, then copy the config. Return non-nil when the start may go on."
     (agent-deck--sandbox-check-dir dir)
-    (zerop (agent-deck--sync-sandbox-config)))
+    (when (zerop (agent-deck--sync-sandbox-config))
+      (agent-deck--start-plan-watcher)
+      t))
 
   (defun agent-deck--sandbox-with-transcript (title fn)
     "Call FN while the sandbox transcript of TITLE is linked where agent-deck looks.
